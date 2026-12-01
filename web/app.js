@@ -53,18 +53,22 @@ async function fetchWithProgress(url, onBytes) {
 }
 
 async function loadModels() {
-  const sizes = { face: 12.7e6, age: 21.8e6 };
-  const total = sizes.face + sizes.age;
+  const total = 12.4e6 + 21.8e6;
   let loaded = 0;
   const onBytes = n => {
     loaded += n;
-    $('status-text').textContent = `Cargando modelos ${Math.min(99, Math.round(loaded / total * 100))}%`;
+    const pct = Math.min(99, Math.round(loaded / total * 100));
+    $('model-bar').style.width = pct + '%';
+    $('model-pct').textContent = `${(loaded / 1e6).toFixed(1)} / ${(total / 1e6).toFixed(0)} MB`;
+    $('status-text').textContent = `Cargando modelos ${pct}%`;
   };
-  log('info', 'Descargando modelos', `${(total / 1e6).toFixed(0)} MB, solo la primera vez`);
+  log('info', `Descargando modelos (${(total / 1e6).toFixed(0)} MB)`);
   const [faceBytes, ageBytes] = await Promise.all([
     fetchWithProgress(MODELS.face, onBytes),
     fetchWithProgress(MODELS.age, onBytes),
   ]);
+  $('model-bar').style.width = '100%';
+  $('model-label').textContent = 'Preparando modelos';
   $('status-text').textContent = 'Preparando modelos';
   const opts = { executionProviders: ['wasm'], graphOptimizationLevel: 'all' };
   const [face, age] = await Promise.all([
@@ -76,13 +80,15 @@ async function loadModels() {
 
 const ready = loadModels().then(s => {
   sessions = s;
-  setBadge('', 'En espera');
+  if (!busy) setStatus('ok', 'Listo');
+  $('model-load').hidden = true;
   const threads = ort.env.wasm.numThreads;
-  log('success', 'Modelos listos', `WebAssembly · ${threads} hilo${threads > 1 ? 's' : ''}`);
+  log('success', `Modelos listos · WebAssembly · ${threads} hilo${threads > 1 ? 's' : ''}`);
   return s;
 }).catch(err => {
-  setBadge('error', 'Error al cargar');
-  log('error', 'No se pudieron cargar los modelos', err.message);
+  setStatus('err', 'Error al cargar');
+  $('model-label').textContent = 'No se pudieron cargar los modelos';
+  log('error', `No se pudieron cargar los modelos: ${err.message}`);
   throw err;
 });
 
@@ -304,171 +310,170 @@ function pixelateRegion(ctx, W, H, f) {
 // ══════════════════════════════════════════════════════════════
 //  Interfaz
 // ══════════════════════════════════════════════════════════════
-const STATE_ORDER = ['PENDING', 'FACE_DETECTION', 'AGE_DETECTION', 'PIXELATION', 'COMPLETED'];
-let faces = [], resultUrl = null, busy = false;
+let faces = [], resultUrl = null, busy = false, imgW = 0, imgH = 0;
 
-function esc(s) { const d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
-
-function log(level, title, detail) {
-  const body = $('log-body');
-  const ts = new Date().toLocaleTimeString('es-ES', { hour12: false });
-  const item = document.createElement('div');
-  item.className = 'log-item';
-  item.innerHTML = `<div class="log-dot ${level}"></div><div class="log-text"><b>${esc(title)}</b>${detail ? ' — ' + esc(detail) : ''}</div><div class="log-time">${ts}</div>`;
-  body.appendChild(item);
-  body.scrollTop = body.scrollHeight;
+function log(level, text) {
+  const list = $('log');
+  const row = document.createElement('div');
+  const time = document.createElement('time');
+  time.textContent = new Date().toLocaleTimeString('es-ES', { hour12: false });
+  const msg = document.createElement('span');
+  msg.className = level;
+  msg.textContent = text;
+  row.append(time, msg);
+  list.appendChild(row);
+  list.scrollTop = list.scrollHeight;
 }
 
-function setBadge(cls, text) {
-  const badge = $('status-badge');
-  badge.className = 'status-badge' + (cls ? ' ' + cls : '');
+function setStatus(kind, text) {
+  $('status').className = `pill ${kind}`;
   $('status-text').textContent = text;
 }
 
-function updatePipeline(estado) {
-  const idx = STATE_ORDER.indexOf(estado);
-  for (let i = 0; i <= 4; i++) {
-    const step = $(`step-${i}`), line = $(`line-${i}`);
-    step.classList.remove('done', 'active', 'error');
-    if (line) line.style.background = '';
-    if (i < idx || estado === 'COMPLETED') { step.classList.add('done'); if (line) line.style.background = 'var(--accent)'; }
-    else if (i === idx) step.classList.add('active');
-  }
-  const map = {
-    PENDING: ['pending', 'Preparando'],
-    FACE_DETECTION: ['active', 'Detectando caras'],
-    AGE_DETECTION: ['active', 'Analizando edades'],
-    PIXELATION: ['active', 'Protegiendo'],
-    COMPLETED: ['completed', 'Completado'],
-  };
-  const [cls, txt] = map[estado];
-  setBadge(cls, txt);
-  const proc = {
-    PENDING: 'Esperando a los modelos...', FACE_DETECTION: 'Detectando caras...',
-    AGE_DETECTION: 'Analizando edades...', PIXELATION: 'Aplicando pixelado...', COMPLETED: 'Listo',
-  };
-  $('proc-msg').textContent = proc[estado];
+const STEP_TEXT = ['Preparando', 'Detectando caras', 'Estimando edades', 'Pixelando menores', 'Completado'];
+function setStep(i) {
+  document.querySelectorAll('#steps li').forEach(li => {
+    const n = +li.dataset.step;
+    li.classList.toggle('done', n < i || i === 4);
+    li.classList.toggle('active', n === i && i !== 4);
+  });
+  if (i < 0) return;
+  setStatus(i === 4 ? 'ok' : 'busy', STEP_TEXT[i]);
+  setStageMsg(i === 4 ? null : `${STEP_TEXT[i]}…`);
 }
 
-function syncCanvas() {
-  const img = $('preview-img'), canvas = $('bbox-canvas');
-  canvas.width = img.offsetWidth;
-  canvas.height = img.offsetHeight;
-}
-
-function drawBoxes() {
-  const img = $('preview-img'), canvas = $('bbox-canvas');
-  if (!img.naturalWidth) return;
-  syncCanvas();
-  const ctx = canvas.getContext('2d');
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  const s = canvas.width / img.naturalWidth;
-  for (const f of faces) {
-    const x = f.x * s, y = f.y * s, w = f.w * s, h = f.h * s;
-    const color = f.es_menor === true ? '#F43F5E' : f.es_menor === false ? '#10B981' : '#F59E0B';
-    ctx.strokeStyle = color; ctx.lineWidth = 2;
-    ctx.shadowColor = color; ctx.shadowBlur = 6;
-    ctx.strokeRect(x, y, w, h);
-    ctx.shadowBlur = 0;
-    const label = f.es_menor === true ? `Menor #${f.num_cara}` : f.es_menor === false ? `Adulto #${f.num_cara}` : `Persona #${f.num_cara}`;
-    ctx.font = '600 11px Inter, system-ui, sans-serif';
-    const tw = ctx.measureText(label).width;
-    const ly = y > 20 ? y - 20 : y + h + 2;
-    ctx.fillStyle = color + 'CC'; ctx.fillRect(x, ly, tw + 10, 18);
-    ctx.fillStyle = '#fff'; ctx.fillText(label, x + 5, ly + 13);
+function setStageMsg(text, doneText) {
+  const el = $('stage-msg');
+  el.replaceChildren();
+  if (text) {
+    const s = document.createElement('span'); s.className = 'spin';
+    const t = document.createElement('span'); t.textContent = text;
+    el.append(s, t);
+  } else if (doneText) {
+    el.insertAdjacentHTML('beforeend', '<svg class="ok" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>');
+    const t = document.createElement('span'); t.innerHTML = doneText;
+    el.append(t);
   }
 }
-window.addEventListener('resize', drawBoxes);
 
-function renderFaces() {
-  const scroll = $('faces-scroll');
+// ── Encaje de la imagen en el visor ──
+function fitFrame() {
+  if (!imgW) return;
+  const area = $('stage-area');
+  const pad = parseFloat(getComputedStyle(area).paddingLeft) * 2;
+  const maxW = area.clientWidth - pad;
+  const maxH = Math.max(280, Math.min(area.clientHeight - pad, window.innerHeight * 0.72));
+  const s = Math.min(maxW / imgW, maxH / imgH);
+  const frame = $('frame');
+  frame.style.width = `${Math.floor(imgW * s)}px`;
+  frame.style.height = `${Math.floor(imgH * s)}px`;
+}
+window.addEventListener('resize', fitFrame);
+
+// ── Cajas de detección ──
+function renderBoxes() {
+  const box = $('boxes');
+  box.replaceChildren();
+  faces.forEach((f, i) => {
+    const cls = f.es_menor == null ? 'pending' : f.es_menor ? 'minor' : 'adult';
+    const d = document.createElement('div');
+    d.className = `fbox ${cls}`;
+    Object.assign(d.style, {
+      left: `${f.x / imgW * 100}%`, top: `${f.y / imgH * 100}%`,
+      width: `${f.w / imgW * 100}%`, height: `${f.h / imgH * 100}%`,
+      animationDelay: `${i * 60}ms`,
+    });
+    const label = document.createElement('span');
+    label.textContent = f.es_menor == null ? `#${f.num_cara}` : `${f.es_menor ? 'Menor' : 'Adulto'} #${f.num_cara}`;
+    d.appendChild(label);
+    box.appendChild(d);
+  });
+}
+
+// ── Panel de resultados ──
+function renderSide() {
+  const known = faces.filter(f => f.es_menor != null);
+  const minors = known.filter(f => f.es_menor).length;
+  $('s-total').textContent = faces.length || (busy ? '…' : '—');
+  $('s-minors').textContent = known.length ? minors : (busy ? '…' : '—');
+  $('s-adults').textContent = known.length ? known.length - minors : (busy ? '…' : '—');
+
+  const list = $('faces');
   if (!faces.length) {
-    scroll.innerHTML = `<div class="faces-empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><p>${busy ? 'Analizando imagen...' : 'Carga una imagen para iniciar el análisis automático de personas'}</p></div>`;
+    list.innerHTML = `<div class="empty">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+      <span>${busy ? 'Buscando caras…' : imgW ? 'No se ha detectado ninguna cara' : 'Las personas detectadas aparecerán aquí'}</span></div>`;
     return;
   }
-  scroll.innerHTML = '';
-  for (const f of faces) {
-    const cls = f.es_menor === true ? 'minor' : f.es_menor === false ? 'adult' : 'pending-face';
-    const verdict = f.es_menor === true ? 'Menor de edad' : f.es_menor === false ? 'Adulto' : 'Analizando...';
-    const icon = f.es_menor === true
-      ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>'
-      : f.es_menor === false
-        ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>'
-        : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>';
+  list.replaceChildren();
+  faces.forEach((f, i) => {
+    const cls = f.es_menor == null ? 'pending' : f.es_menor ? 'minor' : 'adult';
     const card = document.createElement('div');
-    card.className = `face-card ${cls}`;
-    card.innerHTML = `${f.thumb ? `<img class="face-thumb" src="${f.thumb}" alt="Cara ${f.num_cara}" />` : '<div class="face-thumb-ph"></div>'}
-      <div class="face-info">
-        <div class="face-num">Persona #${f.num_cara}</div>
-        <div class="face-verdict ${cls}">${verdict}</div>
-        ${f.prob != null ? `<div class="face-conf">P(menor) ${(f.prob * 100).toFixed(1)}% · umbral ${CFG.minorThreshold * 100}%</div>` : ''}
-      </div>
-      <div class="face-icon ${cls}">${icon}</div>`;
-    scroll.appendChild(card);
-  }
+    card.className = 'face';
+    card.style.animationDelay = `${i * 50}ms`;
+    const thumb = f.thumb ? `<img src="${f.thumb}" alt="Cara ${f.num_cara}" />` : '<div class="ph"></div>';
+    const chip = { pending: 'Analizando', minor: 'Menor', adult: 'Adulto' }[cls];
+    const prob = f.prob != null ? f.prob * 100 : 0;
+    card.innerHTML = `${thumb}
+      <div>
+        <div class="face-row"><span class="face-name">Persona ${String(f.num_cara).padStart(2, '0')}</span><span class="chip ${cls}">${chip}</span></div>
+        <div class="prob ${cls}" title="Probabilidad de ser menor; la marca blanca es el umbral (${CFG.minorThreshold * 100}%)">
+          <i style="width:0"></i><em style="left:${CFG.minorThreshold * 100}%"></em>
+        </div>
+        <div class="prob-l"><span>P(menor) <b>${f.prob != null ? prob.toFixed(1) + '%' : '—'}</b></span><span>umbral ${CFG.minorThreshold * 100}%</span></div>
+      </div>`;
+    list.appendChild(card);
+    if (f.prob != null) requestAnimationFrame(() => { card.querySelector('.prob i').style.width = `${prob}%`; });
+  });
 }
 
-function updateMetrics(t) {
-  const fmt = v => `${Math.round(v)}ms`;
-  const pct = v => Math.max(3, Math.round(v / t.total * 100));
-  const menores = faces.filter(f => f.es_menor).length;
-  $('m-total').textContent = faces.length;
-  $('m-menores').textContent = menores;
-  $('m-adultos').textContent = faces.length - menores;
-  $('val-total').textContent = fmt(t.total);
-  $('val-faces').textContent = fmt(t.det);
-  $('val-age').textContent = fmt(t.age);
-  $('val-pix').textContent = fmt(t.pix);
-  setTimeout(() => {
-    $('bar-total').style.width = '100%';
-    $('bar-faces').style.width = pct(t.det) + '%';
-    $('bar-age').style.width = pct(t.age) + '%';
-    $('bar-pix').style.width = pct(t.pix) + '%';
-  }, 100);
-  const chip = $('conf-chip');
-  if (faces.length) {
-    const p = Math.round(faces.reduce((a, f) => a + f.escore, 0) / faces.length * 100);
-    const color = p >= 70 ? 'var(--green)' : p >= 50 ? 'var(--amber)' : 'var(--red)';
-    chip.style.display = 'flex';
-    $('conf-val').textContent = p + '%';
-    $('conf-val').style.color = color;
-    $('conf-bar').style.background = color;
-    setTimeout(() => { $('conf-bar').style.width = p + '%'; }, 150);
-  } else {
-    chip.style.display = 'none';
-  }
-  $('summary-block').classList.add('visible');
-  $('metrics-block').classList.add('visible');
+function renderTiming(t) {
+  const ms = v => `${Math.round(v)} ms`;
+  $('t-total').textContent = t ? ms(t.total) : '—';
+  $('l-det').textContent = t ? ms(t.det) : '—';
+  $('l-age').textContent = t ? ms(t.age) : '—';
+  $('l-pix').textContent = t ? ms(t.pix) : '—';
+  for (const k of ['det', 'age', 'pix']) $(`t-${k}`).style.width = t ? `${Math.max(2, t[k] / t.total * 100)}%` : '0';
 }
 
-function resetView() {
+// ── Comparador antes/después ──
+function setSplit(v) { $('frame').style.setProperty('--split', `${v}%`); }
+$('cmp-range').addEventListener('input', e => setSplit(e.target.value));
+
+function animateSplit(to) {
+  const start = performance.now(), from = 100;
+  const step = now => {
+    const k = Math.min(1, (now - start) / 900);
+    const e = 1 - Math.pow(1 - k, 3);
+    setSplit(from + (to - from) * e);
+    if (k < 1) requestAnimationFrame(step);
+  };
+  requestAnimationFrame(step);
+}
+
+function showStage() {
+  $('drop').style.display = 'none';
+  $('stage').classList.add('on');
+}
+
+function resetUI() {
   faces = [];
+  imgW = imgH = 0;
   if (resultUrl) URL.revokeObjectURL(resultUrl);
   resultUrl = null;
-  $('result-frame').classList.remove('visible');
-  $('image-viewport').classList.remove('visible');
-  $('image-viewport').style.display = '';
-  $('summary-block').classList.remove('visible');
-  $('metrics-block').classList.remove('visible');
-  $('conf-chip').style.display = 'none';
-  $('conf-bar').style.width = '0%';
-  $('proc-spinner').style.display = '';
-  ['bar-total', 'bar-faces', 'bar-age', 'bar-pix'].forEach(id => { $(id).style.width = '0%'; });
-}
-
-function resetApp() {
-  if (busy) return;
-  resetView();
-  renderFaces();
-  $('upload-zone').style.display = '';
-  $('image-meta').textContent = '';
+  $('stage').classList.remove('on');
+  $('drop').style.display = '';
+  $('frame').classList.remove('compare');
+  $('img-after').removeAttribute('src');
+  $('img-before').removeAttribute('src');
+  setSplit(100);
+  $('result-actions').classList.remove('on');
+  $('boxes').replaceChildren();
   $('file-input').value = '';
-  for (let i = 0; i <= 4; i++) {
-    $(`step-${i}`).classList.remove('done', 'active', 'error');
-    const l = $(`line-${i}`); if (l) l.style.background = '';
-  }
-  setBadge(sessions ? '' : 'pending', sessions ? 'En espera' : 'Cargando modelos');
-  log('info', 'Nueva sesión', 'Listo para analizar otra imagen');
+  setStep(-1);
+  setStatus(sessions ? 'ok' : 'loading', sessions ? 'Listo' : 'Cargando modelos');
+  renderSide();
+  renderTiming(null);
 }
 
 // ══════════════════════════════════════════════════════════════
@@ -477,12 +482,13 @@ function resetApp() {
 async function processFile(file) {
   if (busy) return;
   if (!file || !/^image\/(jpeg|png|webp)$/.test(file.type)) {
-    log('error', 'Archivo no válido', 'Selecciona una imagen JPG, PNG o WEBP');
+    log('error', 'Archivo no válido: usa JPG, PNG o WEBP');
+    setStatus('err', 'Formato no válido');
     return;
   }
   busy = true;
-  resetView();
-  renderFaces();
+  faces = [];
+  renderTiming(null);
 
   try {
     const bmp = await createImageBitmap(file); // aplica la orientación EXIF
@@ -494,62 +500,71 @@ async function processFile(file) {
     ctx.drawImage(bmp, 0, 0, W, H);
     bmp.close();
 
-    $('upload-zone').style.display = 'none';
-    $('image-meta').textContent = file.name;
-    $('image-viewport').classList.add('visible');
-    const preview = $('preview-img');
-    preview.onload = drawBoxes;
-    preview.src = canvas.toDataURL('image/jpeg', 0.9);
-    log('info', 'Imagen cargada', `${file.name} · ${W}×${H}`);
+    imgW = W; imgH = H;
+    $('img-before').src = canvas.toDataURL('image/jpeg', 0.92);
+    showStage();
+    fitFrame();
+    $('scan').classList.add('on');
+    renderSide();
+    log('info', `Imagen cargada: ${file.name} (${W}×${H})`);
 
-    updatePipeline('PENDING');
-    if (!sessions) log('info', 'Esperando a los modelos', 'Se están descargando');
+    setStep(0);
+    if (!sessions) setStageMsg('Esperando a que terminen de cargar los modelos…');
     await ready;
 
     const t0 = performance.now();
-    updatePipeline('FACE_DETECTION');
+    setStep(1);
     await nextFrame();
     faces = await detectFaces(ctx, W, H);
     const t1 = performance.now();
-    log('info', `${faces.length} persona${faces.length === 1 ? '' : 's'} detectada${faces.length === 1 ? '' : 's'}`, `${Math.round(t1 - t0)} ms`);
-    renderFaces();
-    drawBoxes();
+    log('info', `${faces.length} cara${faces.length === 1 ? '' : 's'} detectada${faces.length === 1 ? '' : 's'} (${Math.round(t1 - t0)} ms)`);
+    renderBoxes();
+    renderSide();
 
     if (faces.length) {
-      updatePipeline('AGE_DETECTION');
+      setStep(2);
       await nextFrame();
       await classifyFaces(canvas, faces, W, H);
       for (const f of faces) {
-        log(f.es_menor ? 'warn' : 'info', `Persona #${f.num_cara}: ${f.es_menor ? 'menor detectado' : 'adulto'}`,
-            `P(menor) ${(f.prob * 100).toFixed(0)}%`);
+        log(f.es_menor ? 'warn' : 'info', `Persona ${f.num_cara}: ${f.es_menor ? 'menor' : 'adulto'} · P(menor) ${(f.prob * 100).toFixed(1)}%`);
       }
-      renderFaces();
-      drawBoxes();
+      renderBoxes();
+      renderSide();
     }
     const t2 = performance.now();
 
-    updatePipeline('PIXELATION');
+    setStep(3);
     await nextFrame();
-    const menores = faces.filter(f => f.es_menor);
-    for (const f of menores) pixelateRegion(ctx, W, H, f);
+    const minors = faces.filter(f => f.es_menor);
+    for (const f of minors) pixelateRegion(ctx, W, H, f);
     const blob = await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.92));
     const t3 = performance.now();
 
     resultUrl = URL.createObjectURL(blob);
-    $('image-viewport').style.display = 'none';
-    $('result-img').src = resultUrl;
-    $('result-frame').classList.add('visible');
-    $('image-meta').textContent = 'Imagen protegida';
-    updatePipeline('COMPLETED');
-    updateMetrics({ total: t3 - t0, det: t1 - t0, age: t2 - t1, pix: t3 - t2 });
-    log('success', 'Proceso completado',
-        menores.length ? `${menores.length} cara${menores.length > 1 ? 's' : ''} pixelada${menores.length > 1 ? 's' : ''}` : 'No hay menores que proteger');
+    await new Promise(res => { $('img-after').onload = res; $('img-after').src = resultUrl; });
+    $('scan').classList.remove('on');
+    setStep(4);
+    renderTiming({ total: t3 - t0, det: t1 - t0, age: t2 - t1, pix: t3 - t2 });
+    $('result-actions').classList.add('on');
+
+    const n = minors.length;
+    if (n) {
+      $('frame').classList.add('compare');
+      $('cmp-range').value = 50;
+      animateSplit(50);
+      setStageMsg(null, `<b>${n} menor${n > 1 ? 'es' : ''} protegido${n > 1 ? 's' : ''}</b> · arrastra para comparar`);
+    } else {
+      setSplit(0);
+      setStageMsg(null, faces.length ? '<b>No hay menores</b> · la imagen no necesita cambios' : '<b>No se han detectado caras</b>');
+    }
+    log('success', `Completado en ${Math.round(t3 - t0)} ms · ${n} cara${n === 1 ? '' : 's'} pixelada${n === 1 ? '' : 's'}`);
   } catch (err) {
     console.error(err);
-    setBadge('error', 'Error');
-    $('proc-spinner').style.display = 'none';
-    $('proc-msg').textContent = 'No se pudo procesar la imagen';
-    log('error', 'Error al procesar la imagen', err.message || String(err));
+    $('scan').classList.remove('on');
+    setStatus('err', 'Error');
+    setStageMsg(null, '<b>No se pudo procesar la imagen</b>');
+    $('result-actions').classList.add('on');
+    log('error', `Error: ${err.message || err}`);
   } finally {
     busy = false;
   }
@@ -561,35 +576,34 @@ async function useExample(name) {
     const blob = await r.blob();
     processFile(new File([blob], name, { type: 'image/jpeg' }));
   } catch (err) {
-    log('error', 'No se pudo cargar el ejemplo', err.message);
+    log('error', `No se pudo cargar el ejemplo: ${err.message}`);
   }
 }
 
-function downloadResult() {
-  if (!resultUrl) return;
-  const a = document.createElement('a');
-  a.href = resultUrl;
-  a.download = 'imagen-protegida.jpg';
-  a.click();
-}
-
 // ── Eventos ──
-const zone = $('upload-zone');
-zone.addEventListener('dragover', e => { e.preventDefault(); zone.classList.add('drag-over'); });
-zone.addEventListener('dragleave', () => zone.classList.remove('drag-over'));
-zone.addEventListener('drop', e => { e.preventDefault(); zone.classList.remove('drag-over'); processFile(e.dataTransfer.files[0]); });
-zone.addEventListener('click', e => {
-  if (e.target.closest('#examples, #privacy-note, #file-input')) return;
+const drop = $('drop');
+drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('over'); });
+drop.addEventListener('dragleave', () => drop.classList.remove('over'));
+drop.addEventListener('drop', e => { e.preventDefault(); drop.classList.remove('over'); processFile(e.dataTransfer.files[0]); });
+drop.addEventListener('click', e => {
+  if (e.target.closest('.ex, #file-input')) return;
   $('file-input').click();
 });
 $('file-input').addEventListener('change', e => processFile(e.target.files[0]));
 document.querySelectorAll('[data-example]').forEach(b =>
   b.addEventListener('click', e => { e.stopPropagation(); useExample(b.dataset.example); }));
-$('download-btn').addEventListener('click', downloadResult);
-$('reset-btn').addEventListener('click', resetApp);
-$('log-header').addEventListener('click', () => {
-  $('log-body').classList.toggle('collapsed');
-  $('log-chevron').classList.toggle('open');
+$('btn-reset').addEventListener('click', () => { if (!busy) resetUI(); });
+$('btn-download').addEventListener('click', () => {
+  if (!resultUrl) return;
+  const a = document.createElement('a');
+  a.href = resultUrl; a.download = 'imagen-protegida.jpg'; a.click();
 });
+$('toggle-boxes').addEventListener('change', e => $('boxes').classList.toggle('hide', !e.target.checked));
 
-renderFaces();
+// Animaciones de entrada al hacer scroll
+const io = new IntersectionObserver(entries => entries.forEach(en => {
+  if (en.isIntersecting) { en.target.classList.add('in'); io.unobserve(en.target); }
+}), { threshold: 0.12 });
+document.querySelectorAll('.reveal').forEach(el => io.observe(el));
+
+renderSide();
