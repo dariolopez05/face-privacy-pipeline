@@ -120,8 +120,10 @@ def process(msg, model, producer, minio_client):
     caras_sorted = sorted(caras, key=lambda c: c['num_cara'])
     batch = np.concatenate([preprocess(imgs[c['num_cara']]) for c in caras_sorted], axis=0)
 
-    # Una sola inferencia para todas las caras
-    probs = model.predict(batch, verbose=0)  # shape (N, 1)
+    # Una sola inferencia para todas las caras. Llamada directa en vez de
+    # model.predict(): evita crear un pipeline tf.data y recompilar por cada
+    # tamaño de lote (de ~15 s a décimas de segundo en CPU).
+    probs = model(batch, training=False).numpy()  # shape (N, 1)
 
     now = datetime.now(timezone.utc).isoformat()
     for i, cara in enumerate(caras_sorted):
@@ -153,6 +155,9 @@ def process(msg, model, producer, minio_client):
 def main():
     logger.info('Iniciando servicio de detección de edad (EfficientNetV2S Keras)...')
     model        = load_model()
+    # Inferencia de calentamiento: la primera llamada inicializa el grafo
+    model(np.zeros((1, *IMG_SIZE, 3), dtype=np.float32), training=False)
+    logger.info('Modelo calentado')
     producer     = build_producer()
     consumer     = build_consumer()
     minio_client = Minio(MINIO_ENDPOINT, access_key=MINIO_ACCESS, secret_key=MINIO_SECRET, secure=MINIO_SECURE)

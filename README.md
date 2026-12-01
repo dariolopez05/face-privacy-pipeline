@@ -240,42 +240,51 @@ contraseña: minioadmin
 
 ---
 
-## Despliegue público (Vercel + VPS)
+## Demo web (Vercel)
 
-La demo pública separa el frontend del backend:
+La carpeta `web/` es una demo estática que ejecuta **los mismos modelos en el navegador** del visitante, sin servidor:
 
-```text
-Navegador ──► Vercel (frontend estático) ──HTTPS──► VPS: Caddy ──► API Gateway ──► Kafka / Postgres / MinIO / servicios
+- YOLOv8n-face y el clasificador de edad, exportados a ONNX y ejecutados con ONNX Runtime Web (WebAssembly multihilo).
+- El clasificador se reconstruye en float32 y sus pesos se comprimen a int8 por canal (82 MB → 22 MB) sin cambiar las decisiones del modelo.
+- El pre y postprocesado replica el del backend (letterbox de Ultralytics, NMS, recorte con margen del 10 %, JPEG intermedio, padding replicado, umbral 0,9 y pixelado con desenfoque), de modo que los resultados coinciden con los del sistema distribuido.
+- Las imágenes no salen del dispositivo del usuario.
+
+```bash
+cd web
+vercel --prod
 ```
 
-- **Frontend:** `api-gateway/frontend/` se publica en Vercel. En el build, `build-config.mjs` genera `config.js` con la URL de la API (variable `API_BASE`).
-- **Backend:** el `docker-compose.yml` completo corre en un VPS (recomendado ≥ 4 GB de RAM) con el override `docker-compose.prod.yml`. Solo Caddy (puertos 80/443, HTTPS automático) queda expuesto; las imágenes se sirven a través de la API, no desde MinIO.
-- **Límites de la demo:** CORS restringido al dominio de Vercel, 6 subidas/min por IP, 10 MB por imagen, borrado automático de imágenes a los 60 min y listado de solicitudes deshabilitado.
+Regenerar los modelos ONNX (ver instrucciones en cada script):
 
-### 1. Backend en el VPS
+```text
+web/tools/convert_age_model.py    Keras → ONNX (float32)
+web/tools/compress_weights.py     pesos int8 por canal
+web/tools/reference_pipeline.py   pipeline de referencia en Python para validar
+```
+
+---
+
+## Despliegue del backend completo (VPS)
+
+Para exponer el sistema distribuido real hay un override de producción:
+
+```text
+Internet ──HTTPS──► Caddy ──► API Gateway (+ frontend) ──► Kafka / Postgres / MinIO / servicios
+```
+
+- `docker-compose.prod.yml`: solo Caddy (80/443, HTTPS automático) queda expuesto; las imágenes se sirven a través de la API, no desde MinIO.
+- Límites para uso público: CORS configurable, 6 subidas/min por IP, 10 MB por imagen, borrado automático de imágenes a los 60 min y listado de solicitudes deshabilitado.
+- Recomendado ≥ 4 GB de RAM (por ejemplo, Oracle Cloud Always Free con ARM, compatible).
 
 ```bash
 git clone https://github.com/dariolopez05/face-privacy-pipeline.git
 cd face-privacy-pipeline
 # El modelo no está en git: cópialo desde tu equipo
 #   scp age-detection/model/age_classifier.keras usuario@IP:~/face-privacy-pipeline/age-detection/model/
-bash deploy/setup.sh https://<tu-proyecto>.vercel.app
+bash deploy/setup.sh https://<origen-permitido-para-CORS>
 ```
 
-El script instala Docker si falta, crea swap si hay poca RAM, abre 80/443, genera `.env` con contraseñas aleatorias y un dominio gratuito `api-<ip>.sslip.io`, y levanta todo. Al terminar muestra la URL pública de la API.
-
-### 2. Frontend en Vercel
-
-```bash
-cd api-gateway/frontend
-vercel link                     # crea/enlaza el proyecto
-vercel env add API_BASE production   # https://api-<ip>.sslip.io
-vercel --prod
-```
-
-O desde el panel de Vercel: importar el repo con **Root Directory** `api-gateway/frontend` y la variable de entorno `API_BASE`.
-
-Si cambia la URL de Vercel, se actualiza el CORS con `bash deploy/setup.sh https://<nueva-url>`.
+El script instala Docker si falta, crea swap si hay poca RAM, abre 80/443, genera `.env` con contraseñas aleatorias y un dominio gratuito `api-<ip>.sslip.io`, y levanta todo. El frontend queda accesible en esa misma URL.
 
 ---
 

@@ -1,0 +1,693 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pixelar Menores — Demo</title>
+  <meta name="description" content="Detecta caras, estima si cada persona es menor de edad y pixela automáticamente a los menores. Todo se ejecuta en tu navegador." />
+  <meta property="og:title" content="Pixelar Menores — Protección automática de la privacidad" />
+  <meta property="og:description" content="YOLOv8 + EfficientNetV2 ejecutándose en el navegador con ONNX Runtime Web." />
+  <meta property="og:image" content="ejemplos/familia.jpg" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%236366F1' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z'/%3E%3C/svg%3E" />
+  <style>
+
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+    :root {
+      --bg:          #080C16;
+      --surface:     #0E1523;
+      --surface2:    #141C2E;
+      --surface3:    #1B2540;
+      --border:      rgba(99,102,241,0.12);
+      --border-hi:   rgba(99,102,241,0.35);
+      --accent:      #6366F1;
+      --accent-dim:  rgba(99,102,241,0.14);
+      --accent-glow: rgba(99,102,241,0.28);
+      --green:       #10B981;
+      --green-dim:   rgba(16,185,129,0.12);
+      --red:         #F43F5E;
+      --red-dim:     rgba(244,63,94,0.12);
+      --amber:       #F59E0B;
+      --amber-dim:   rgba(245,158,11,0.12);
+      --text:        #E2E8F0;
+      --text-muted:  #94A3B8;
+      --text-dim:    #334155;
+      --font:        'Inter', -apple-system, sans-serif;
+      --r:           10px;
+      --r-sm:        6px;
+    }
+
+    html, body { height: 100%; background: var(--bg); color: var(--text); font-family: var(--font); font-size: 14px; line-height: 1.5; }
+
+    body::before {
+      content: '';
+      position: fixed; inset: 0; pointer-events: none; z-index: 0;
+      background:
+        radial-gradient(ellipse 60% 50% at 15% 0%, rgba(99,102,241,0.07) 0%, transparent 70%),
+        radial-gradient(ellipse 40% 40% at 85% 100%, rgba(16,185,129,0.04) 0%, transparent 70%);
+    }
+
+    body { display: flex; flex-direction: column; min-height: 100vh; position: relative; z-index: 1; }
+
+    /* ─── HEADER ─── */
+    header {
+      height: 58px; padding: 0 20px;
+      display: flex; align-items: center; gap: 20px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(14,21,35,0.88);
+      backdrop-filter: blur(14px);
+      position: sticky; top: 0; z-index: 100; flex-shrink: 0;
+    }
+
+    .logo { display: flex; align-items: center; gap: 9px; flex-shrink: 0; }
+    .logo-icon {
+      width: 30px; height: 30px;
+      background: linear-gradient(135deg, var(--accent) 0%, #818CF8 100%);
+      border-radius: 8px;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .logo-icon svg { width: 16px; height: 16px; color: #fff; }
+    .logo-text { font-size: 14px; font-weight: 700; color: var(--text); letter-spacing: -0.3px; }
+    .logo-text em { color: var(--accent); font-style: normal; }
+
+    .pipeline {
+      flex: 1; display: flex; align-items: center; justify-content: center;
+    }
+    .step {
+      display: flex; align-items: center; gap: 5px;
+      color: var(--text-dim); font-size: 11px; font-weight: 500;
+      white-space: nowrap; transition: color 0.3s;
+    }
+    .step-dot {
+      width: 7px; height: 7px; border-radius: 50%;
+      border: 2px solid currentColor; flex-shrink: 0;
+      transition: all 0.3s;
+    }
+    .step-line { width: 24px; height: 1px; background: var(--border); margin: 0 5px; transition: background 0.3s; }
+    .step.done { color: var(--accent); }
+    .step.done .step-dot { background: var(--accent); border-color: var(--accent); box-shadow: 0 0 7px var(--accent-glow); }
+    .step.done + .step-line { background: var(--accent); opacity: 0.4; }
+    .step.active { color: var(--amber); }
+    .step.active .step-dot { background: var(--amber); border-color: var(--amber); animation: dot-pulse 1.4s ease-in-out infinite; }
+    .step.error { color: var(--red); }
+    .step.error .step-dot { background: var(--red); border-color: var(--red); }
+
+    @keyframes dot-pulse {
+      0%,100% { box-shadow: 0 0 5px rgba(245,158,11,0.4); }
+      50%      { box-shadow: 0 0 14px rgba(245,158,11,0.7); }
+    }
+
+    .status-badge {
+      display: flex; align-items: center; gap: 6px;
+      padding: 4px 12px; border-radius: 20px;
+      font-size: 11px; font-weight: 600;
+      border: 1px solid var(--border); color: var(--text-muted);
+      white-space: nowrap; flex-shrink: 0;
+    }
+    .badge-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--text-dim); }
+    .status-badge.pending  { border-color: rgba(245,158,11,0.3); color: var(--amber); }
+    .status-badge.pending .badge-dot  { background: var(--amber); animation: blink 1.4s infinite; }
+    .status-badge.active   { border-color: rgba(99,102,241,0.35); color: var(--accent); }
+    .status-badge.active .badge-dot   { background: var(--accent); animation: blink 1.4s infinite; }
+    .status-badge.completed { border-color: rgba(16,185,129,0.4); color: var(--green); }
+    .status-badge.completed .badge-dot { background: var(--green); }
+    .status-badge.error     { border-color: rgba(244,63,94,0.3); color: var(--red); }
+    .status-badge.error .badge-dot    { background: var(--red); }
+    @keyframes blink { 0%,100%{opacity:1} 50%{opacity:0.35} }
+
+    /* ─── MAIN ─── */
+    main {
+      flex: 1; display: grid;
+      grid-template-columns: 1fr 336px;
+      gap: 10px; padding: 10px;
+      min-height: 0;
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--r);
+      overflow: hidden;
+      display: flex; flex-direction: column;
+      min-height: 0;
+    }
+
+    .panel-header {
+      padding: 11px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex; align-items: center; gap: 8px;
+      flex-shrink: 0;
+    }
+    .panel-header-icon { width: 18px; height: 18px; color: var(--accent); flex-shrink: 0; }
+    .panel-header-title { font-size: 12px; font-weight: 600; color: var(--text); }
+    .panel-header-meta  { font-size: 11px; color: var(--text-muted); margin-left: auto; max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+    /* ─── IMAGE PANEL ─── */
+    /* Upload zone */
+    .upload-zone {
+      flex: 1; display: flex; flex-direction: column;
+      align-items: center; justify-content: center; gap: 18px;
+      cursor: pointer; text-align: center;
+      border: 2px dashed rgba(99,102,241,0.2);
+      border-radius: var(--r-sm); margin: 12px; padding: 40px 32px;
+      transition: all 0.2s;
+    }
+    .upload-zone:hover, .upload-zone.drag-over {
+      border-color: var(--accent); background: var(--accent-dim);
+    }
+    .upload-icon {
+      width: 68px; height: 68px; border-radius: 50%;
+      background: var(--accent-dim);
+      display: flex; align-items: center; justify-content: center;
+      color: var(--accent);
+    }
+    .upload-icon svg { width: 34px; height: 34px; }
+    .upload-title { font-size: 18px; font-weight: 600; color: var(--text); }
+    .upload-sub { font-size: 13px; color: var(--text-muted); line-height: 1.7; }
+    .upload-btn {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 10px 22px; background: var(--accent);
+      border: none; border-radius: var(--r-sm);
+      color: #fff; font-family: var(--font);
+      font-size: 13px; font-weight: 600; cursor: pointer;
+      transition: all 0.2s; text-decoration: none;
+    }
+    .upload-btn:hover { background: #818CF8; box-shadow: 0 4px 18px var(--accent-glow); transform: translateY(-1px); }
+    .upload-btn svg { width: 15px; height: 15px; }
+    .upload-btn.secondary {
+      background: var(--surface3); color: var(--text-muted);
+      font-size: 12px; padding: 8px 16px;
+    }
+    .upload-btn.secondary:hover { background: var(--surface2); box-shadow: none; transform: none; color: var(--text); }
+    #file-input { display: none; }
+
+    /* Image viewport — fills entire panel height */
+    .image-viewport {
+      display: none; flex: 1; flex-direction: column; min-height: 0;
+    }
+    .image-viewport.visible { display: flex; }
+
+    .image-frame {
+      flex: 1; display: flex; align-items: center; justify-content: center;
+      overflow: hidden; min-height: 0; background: #04080F;
+      padding: 10px; position: relative;
+    }
+    .image-wrap {
+      position: relative; max-width: 100%; max-height: 100%;
+    }
+    #preview-img {
+      display: block; max-width: 100%; max-height: 100%;
+      border-radius: 4px;
+    }
+    #bbox-canvas {
+      position: absolute; top: 0; left: 0;
+      pointer-events: none; border-radius: 4px;
+    }
+
+    .image-status-bar {
+      padding: 9px 16px; background: var(--surface);
+      border-top: 1px solid var(--border);
+      display: flex; align-items: center; gap: 8px;
+      font-size: 11px; color: var(--text-muted); flex-shrink: 0;
+    }
+    .spinner {
+      width: 12px; height: 12px; flex-shrink: 0;
+      border: 2px solid var(--border); border-top-color: var(--accent);
+      border-radius: 50%; animation: spin 0.75s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* Result frame */
+    .result-frame {
+      display: none; flex: 1; flex-direction: column; min-height: 0;
+    }
+    .result-frame.visible { display: flex; }
+
+    .result-image-wrap {
+      flex: 1; display: flex; align-items: center; justify-content: center;
+      overflow: hidden; min-height: 0; background: #04080F; padding: 10px;
+    }
+    #result-img {
+      display: block; max-width: 100%; max-height: 100%;
+      border-radius: 4px;
+    }
+
+    .result-actions {
+      padding: 11px 16px; background: var(--surface);
+      border-top: 1px solid var(--border);
+      display: flex; align-items: center; gap: 10px; flex-shrink: 0;
+    }
+    .result-label {
+      display: flex; align-items: center; gap: 6px;
+      font-size: 12px; font-weight: 500; color: var(--green); flex: 1;
+    }
+    .result-label svg { width: 14px; height: 14px; flex-shrink: 0; }
+    .download-btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 8px 18px; background: var(--green);
+      border: none; border-radius: var(--r-sm);
+      color: #fff; font-family: var(--font);
+      font-size: 12px; font-weight: 600; cursor: pointer;
+      transition: all 0.2s; text-decoration: none;
+    }
+    .download-btn:hover { background: #0EA571; box-shadow: 0 4px 14px var(--green-dim); transform: translateY(-1px); }
+    .download-btn svg { width: 14px; height: 14px; }
+
+    /* ─── SIDE PANEL ─── */
+    .side-panel { overflow: hidden; }
+
+    .faces-scroll {
+      flex: 1; overflow-y: auto; padding: 8px;
+      display: flex; flex-direction: column; gap: 5px; min-height: 0;
+    }
+    .faces-scroll::-webkit-scrollbar { width: 4px; }
+    .faces-scroll::-webkit-scrollbar-thumb { background: var(--surface3); border-radius: 2px; }
+
+    .faces-empty {
+      flex: 1; display: flex; flex-direction: column;
+      align-items: center; justify-content: center;
+      gap: 10px; color: var(--text-dim); text-align: center; padding: 32px 20px;
+    }
+    .faces-empty svg { width: 38px; height: 38px; opacity: 0.3; }
+    .faces-empty p { font-size: 12px; color: var(--text-muted); line-height: 1.6; }
+
+    .face-card {
+      display: flex; align-items: center; gap: 9px;
+      padding: 9px 10px;
+      border: 1px solid var(--border);
+      border-left: 3px solid var(--border);
+      border-radius: var(--r-sm);
+      background: var(--surface2);
+      animation: slide-in 0.22s ease;
+      transition: border-color 0.25s;
+    }
+    @keyframes slide-in { from { opacity:0; transform:translateX(6px); } to { opacity:1; transform:none; } }
+    .face-card.minor  { border-left-color: var(--red); }
+    .face-card.adult  { border-left-color: var(--green); }
+    .face-card.pending-face { border-left-color: var(--amber); }
+
+    .face-thumb {
+      width: 38px; height: 38px; border-radius: 4px;
+      object-fit: cover; flex-shrink: 0; background: var(--surface3);
+    }
+    .face-thumb-ph {
+      width: 38px; height: 38px; border-radius: 4px;
+      background: var(--surface3); flex-shrink: 0;
+      display: flex; align-items: center; justify-content: center;
+    }
+    .face-thumb-ph svg { width: 18px; height: 18px; color: var(--text-dim); }
+
+    .face-info { flex: 1; min-width: 0; }
+    .face-num { font-size: 10px; font-weight: 500; color: var(--text-dim); text-transform: uppercase; letter-spacing: 0.4px; }
+    .face-verdict { font-size: 12px; font-weight: 600; margin-top: 1px; }
+    .face-verdict.minor  { color: var(--red); }
+    .face-verdict.adult  { color: var(--green); }
+    .face-verdict.pending-face { color: var(--amber); }
+    .face-conf { font-size: 10px; color: var(--text-muted); margin-top: 1px; }
+
+    .face-icon {
+      width: 26px; height: 26px; border-radius: 50%;
+      display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+    }
+    .face-icon svg { width: 13px; height: 13px; }
+    .face-icon.minor  { background: var(--red-dim); color: var(--red); }
+    .face-icon.adult  { background: var(--green-dim); color: var(--green); }
+    .face-icon.pending-face { background: var(--amber-dim); color: var(--amber); }
+
+    /* Summary */
+    .summary-block {
+      border-top: 1px solid var(--border); padding: 8px;
+      display: none; flex-shrink: 0;
+    }
+    .summary-block.visible { display: block; }
+    .summary-grid { display: grid; grid-template-columns: repeat(3,1fr); gap: 6px; }
+    .summary-chip {
+      padding: 9px 8px; border-radius: var(--r-sm);
+      border: 1px solid var(--border); background: var(--surface2); text-align: center;
+    }
+    .summary-chip .num { display: block; font-size: 20px; font-weight: 700; line-height: 1; margin-bottom: 3px; }
+    .summary-chip .lbl { font-size: 10px; color: var(--text-muted); font-weight: 500; }
+    .summary-chip.total .num { color: var(--accent); }
+    .summary-chip.minor .num { color: var(--red); }
+    .summary-chip.adult .num { color: var(--green); }
+
+    .conf-chip {
+      margin-top: 6px;
+      padding: 10px 12px;
+      border-radius: var(--r-sm);
+      border: 1px solid var(--border);
+      background: var(--surface2);
+      display: none; align-items: center; gap: 12px;
+    }
+    .conf-chip-label { font-size: 10px; color: var(--text-muted); font-weight: 500; white-space: nowrap; flex-shrink: 0; }
+    .conf-chip-bar-wrap { flex: 1; height: 5px; background: var(--surface3); border-radius: 3px; overflow: hidden; }
+    .conf-chip-bar { height: 100%; border-radius: 3px; width: 0%; transition: width 1s ease; }
+    .conf-chip-val { font-size: 18px; font-weight: 700; line-height: 1; white-space: nowrap; flex-shrink: 0; }
+
+    /* Metrics */
+    .metrics-block {
+      border-top: 1px solid var(--border); padding: 10px;
+      display: none; flex-shrink: 0;
+    }
+    .metrics-block.visible { display: block; }
+    .metrics-title { font-size: 10px; font-weight: 600; color: var(--text-muted); margin-bottom: 8px; text-transform: uppercase; letter-spacing: 0.5px; }
+    .metric-row { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; }
+    .metric-label { font-size: 10px; color: var(--text-muted); width: 100px; flex-shrink: 0; }
+    .metric-bar-wrap { flex: 1; height: 3px; background: var(--surface3); border-radius: 2px; overflow: hidden; }
+    .metric-bar { height: 100%; border-radius: 2px; width: 0%; transition: width 0.9s ease; }
+    .metric-val { font-size: 10px; color: var(--text-muted); width: 44px; text-align: right; flex-shrink: 0; }
+
+    /* Activity log */
+    .log-block { border-top: 1px solid var(--border); flex-shrink: 0; }
+    .log-header {
+      padding: 7px 13px; display: flex; align-items: center; gap: 7px;
+      cursor: pointer; user-select: none;
+    }
+    .log-header-title { font-size: 11px; font-weight: 600; color: var(--text-muted); flex: 1; }
+    .log-chevron { color: var(--text-dim); transition: transform 0.2s; }
+    .log-chevron svg { width: 11px; height: 11px; }
+    .log-chevron.open { transform: rotate(180deg); }
+
+    .log-body {
+      overflow: hidden; max-height: 110px;
+      overflow-y: auto; padding: 2px 12px 8px;
+      transition: max-height 0.25s ease;
+    }
+    .log-body.collapsed { max-height: 0; padding: 0 12px; }
+    .log-body::-webkit-scrollbar { width: 3px; }
+    .log-body::-webkit-scrollbar-thumb { background: var(--surface3); border-radius: 2px; }
+
+    .log-item {
+      display: flex; align-items: flex-start; gap: 7px;
+      padding: 3px 0; animation: fade-up 0.15s ease;
+    }
+    @keyframes fade-up { from{opacity:0;transform:translateY(2px)} to{opacity:1;transform:none} }
+    .log-dot {
+      width: 6px; height: 6px; border-radius: 50; flex-shrink: 0; margin-top: 5px;
+    }
+    .log-dot.info    { background: var(--accent); }
+    .log-dot.warn    { background: var(--red); }
+    .log-dot.error   { background: var(--red); }
+    .log-dot.success { background: var(--green); }
+    .log-text { flex: 1; font-size: 11px; color: var(--text-muted); line-height: 1.5; }
+    .log-text b { font-weight: 500; color: var(--text); }
+    .log-time { font-size: 10px; color: var(--text-dim); flex-shrink: 0; }
+
+    .hidden { display: none !important; }
+
+    /* ─── Ajustes de la demo en navegador ─── */
+    html, body { height: auto; }
+    :root { --font: 'Inter', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif; }
+    main { flex: none; height: calc(100vh - 58px); min-height: 600px; }
+
+    .examples { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+    .examples-title { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; font-weight: 600; }
+    .examples-row { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+    .example-btn {
+      padding: 0; border: 1px solid var(--border); border-radius: var(--r-sm);
+      overflow: hidden; cursor: pointer; background: var(--surface2);
+      height: 64px; transition: all 0.2s;
+    }
+    .example-btn img { height: 100%; display: block; }
+    .example-btn:hover { border-color: var(--accent); transform: translateY(-1px); box-shadow: 0 4px 14px var(--accent-glow); }
+    .privacy-note { font-size: 11px; color: var(--text-muted); max-width: 440px; line-height: 1.6; display: flex; gap: 6px; align-items: flex-start; text-align: left; }
+    .privacy-note svg { width: 14px; height: 14px; flex-shrink: 0; margin-top: 2px; color: var(--green); }
+    .repo-link {
+      display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;
+      font-size: 11px; font-weight: 600; color: var(--text-muted); text-decoration: none;
+      padding: 4px 10px; border: 1px solid var(--border); border-radius: 20px; transition: all 0.2s;
+    }
+    .repo-link:hover { color: var(--text); border-color: var(--border-hi); }
+    .repo-link svg { width: 13px; height: 13px; }
+    .face-thumb { image-rendering: auto; }
+
+    /* ─── Cómo funciona ─── */
+    .about { max-width: 1080px; margin: 0 auto; padding: 56px 20px 32px; display: flex; flex-direction: column; gap: 40px; }
+    .about h2 { font-size: 22px; font-weight: 700; letter-spacing: -0.4px; margin-bottom: 8px; }
+    .about h2 + p { color: var(--text-muted); max-width: 760px; }
+    .about p { line-height: 1.7; }
+    .about code { font-size: 12px; background: var(--surface2); border: 1px solid var(--border); padding: 1px 6px; border-radius: 4px; }
+    .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 20px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--r); padding: 18px; }
+    .card-num { font-size: 11px; font-weight: 700; color: var(--accent); letter-spacing: 0.6px; text-transform: uppercase; }
+    .card h3 { font-size: 15px; margin: 6px 0 8px; }
+    .card p { font-size: 13px; color: var(--text-muted); }
+    .flow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 20px; }
+    .flow .node { font-size: 12px; font-weight: 600; padding: 7px 11px; border-radius: var(--r-sm); background: var(--surface2); border: 1px solid var(--border); white-space: nowrap; }
+    .flow .node.svc { border-color: var(--border-hi); }
+    .flow .node.orc { color: var(--amber); border-color: rgba(245,158,11,0.3); }
+    .flow .arrow { color: var(--text-dim); font-size: 12px; }
+    .stack { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 16px; }
+    .stack span { font-size: 11px; color: var(--text-muted); border: 1px solid var(--border); border-radius: 20px; padding: 3px 10px; }
+    .limits { border-left: 3px solid var(--amber); background: var(--amber-dim); padding: 14px 16px; border-radius: var(--r-sm); font-size: 13px; color: var(--text); }
+    footer { border-top: 1px solid var(--border); padding: 20px; text-align: center; font-size: 12px; color: var(--text-muted); }
+    footer a { color: var(--text); }
+
+    @media (max-width: 860px) {
+      html, body { height: auto; }
+      header { height: auto; flex-wrap: wrap; padding: 10px 16px; gap: 10px; }
+      .pipeline { order: 3; flex-basis: 100%; overflow-x: auto; justify-content: flex-start; }
+      .step-line { width: 12px; }
+      main { grid-template-columns: 1fr; padding: 8px; height: auto; min-height: 0; }
+      .panel { min-height: 420px; }
+      .upload-zone { padding: 28px 16px; }
+      .cards { grid-template-columns: 1fr; }
+      .about { padding: 40px 16px 24px; }
+    }
+  </style>
+</head>
+<body>
+
+<header>
+  <div class="logo">
+    <div class="logo-icon">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
+      </svg>
+    </div>
+    <span class="logo-text">Pixelar<em>Menores</em></span>
+  </div>
+
+  <div class="pipeline">
+    <div class="step" id="step-0"><div class="step-dot"></div><span>Carga</span></div>
+    <div class="step-line" id="line-0"></div>
+    <div class="step" id="step-1"><div class="step-dot"></div><span>Detección</span></div>
+    <div class="step-line" id="line-1"></div>
+    <div class="step" id="step-2"><div class="step-dot"></div><span>Análisis</span></div>
+    <div class="step-line" id="line-2"></div>
+    <div class="step" id="step-3"><div class="step-dot"></div><span>Protección</span></div>
+    <div class="step-line" id="line-3"></div>
+    <div class="step" id="step-4"><div class="step-dot"></div><span>Listo</span></div>
+  </div>
+
+  <div class="status-badge pending" id="status-badge">
+    <div class="badge-dot"></div>
+    <span id="status-text">Cargando modelos</span>
+  </div>
+
+  <a class="repo-link" href="https://github.com/dariolopez05/face-privacy-pipeline" target="_blank" rel="noopener">
+    <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2.1c-3.3.7-4-1.6-4-1.6-.6-1.4-1.4-1.8-1.4-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1.1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-5.9 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.7 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0 0 12 .5z"/></svg>
+    Código
+  </a>
+</header>
+
+<main>
+  <div class="panel">
+    <div class="panel-header">
+      <svg class="panel-header-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>
+      </svg>
+      <span class="panel-header-title">Visor de imagen</span>
+      <span class="panel-header-meta" id="image-meta"></span>
+    </div>
+
+    <div class="upload-zone" id="upload-zone">
+      <div class="upload-icon">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="16 16 12 12 8 16"/><line x1="12" y1="12" x2="12" y2="21"/>
+          <path d="M20.39 18.39A5 5 0 0 0 18 9h-1.26A8 8 0 1 0 3 16.3"/>
+        </svg>
+      </div>
+      <div>
+        <div class="upload-title">Sube una imagen</div>
+        <div class="upload-sub" style="margin-top:6px">Arrastra y suelta o haz clic para seleccionar<br>JPG · PNG · WEBP</div>
+      </div>
+      <button class="upload-btn" id="upload-btn" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
+        </svg>
+        Seleccionar archivo
+      </button>
+      <input type="file" id="file-input" accept="image/jpeg,image/png,image/webp" />
+
+      <div class="examples" id="examples">
+        <span class="examples-title">o prueba con un ejemplo</span>
+        <div class="examples-row">
+          <button class="example-btn" type="button" data-example="familia.jpg" title="Familia"><img src="ejemplos/thumb-familia.jpg" alt="Familia con niños" /></button>
+          <button class="example-btn" type="button" data-example="amigos.jpg" title="Amigos"><img src="ejemplos/thumb-amigos.jpg" alt="Grupo de amigos con una niña" /></button>
+          <button class="example-btn" type="button" data-example="madre-hijo.jpg" title="Madre e hijo"><img src="ejemplos/thumb-madre-hijo.jpg" alt="Madre e hijo" /></button>
+          <button class="example-btn" type="button" data-example="grupo.jpg" title="Grupo de adultos"><img src="ejemplos/thumb-grupo.jpg" alt="Grupo de adultos" /></button>
+        </div>
+      </div>
+
+      <p class="privacy-note" id="privacy-note">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+        <span>Todo se procesa en tu navegador: la imagen nunca sale de tu dispositivo.</span>
+      </p>
+    </div>
+
+    <div class="image-viewport" id="image-viewport">
+      <div class="image-frame">
+        <div class="image-wrap">
+          <img id="preview-img" alt="Imagen original" />
+          <canvas id="bbox-canvas"></canvas>
+        </div>
+      </div>
+      <div class="image-status-bar">
+        <div class="spinner" id="proc-spinner"></div>
+        <span id="proc-msg">Analizando imagen...</span>
+      </div>
+    </div>
+
+    <div class="result-frame" id="result-frame">
+      <div class="result-image-wrap">
+        <img id="result-img" alt="Imagen protegida" />
+      </div>
+      <div class="result-actions">
+        <span class="result-label">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/>
+          </svg>
+          Imagen protegida lista
+        </span>
+        <button class="download-btn" id="download-btn" type="button">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          Guardar imagen
+        </button>
+        <button class="upload-btn secondary" id="reset-btn" type="button">Nueva imagen</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="panel side-panel">
+    <div class="panel-header">
+      <svg class="panel-header-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/>
+        <path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>
+      </svg>
+      <span class="panel-header-title">Personas detectadas</span>
+    </div>
+
+    <div class="faces-scroll" id="faces-scroll"></div>
+
+    <div class="summary-block" id="summary-block">
+      <div class="summary-grid">
+        <div class="summary-chip total"><span class="num" id="m-total">—</span><span class="lbl">Total</span></div>
+        <div class="summary-chip minor"><span class="num" id="m-menores">—</span><span class="lbl">Menores</span></div>
+        <div class="summary-chip adult"><span class="num" id="m-adultos">—</span><span class="lbl">Adultos</span></div>
+      </div>
+      <div class="conf-chip" id="conf-chip">
+        <span class="conf-chip-label">Confianza del modelo</span>
+        <div class="conf-chip-bar-wrap"><div class="conf-chip-bar" id="conf-bar"></div></div>
+        <span class="conf-chip-val" id="conf-val">—</span>
+      </div>
+    </div>
+
+    <div class="metrics-block" id="metrics-block">
+      <div class="metrics-title">Tiempos en tu navegador</div>
+      <div class="metric-row">
+        <span class="metric-label">Total</span>
+        <div class="metric-bar-wrap"><div class="metric-bar" id="bar-total" style="background:var(--accent)"></div></div>
+        <span class="metric-val" id="val-total">—</span>
+      </div>
+      <div class="metric-row">
+        <span class="metric-label">Detección caras</span>
+        <div class="metric-bar-wrap"><div class="metric-bar" id="bar-faces" style="background:var(--amber)"></div></div>
+        <span class="metric-val" id="val-faces">—</span>
+      </div>
+      <div class="metric-row">
+        <span class="metric-label">Clasificación edad</span>
+        <div class="metric-bar-wrap"><div class="metric-bar" id="bar-age" style="background:var(--accent)"></div></div>
+        <span class="metric-val" id="val-age">—</span>
+      </div>
+      <div class="metric-row">
+        <span class="metric-label">Pixelado</span>
+        <div class="metric-bar-wrap"><div class="metric-bar" id="bar-pix" style="background:var(--green)"></div></div>
+        <span class="metric-val" id="val-pix">—</span>
+      </div>
+    </div>
+
+    <div class="log-block">
+      <div class="log-header" id="log-header">
+        <svg style="width:12px;height:12px;color:var(--accent);flex-shrink:0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>
+        </svg>
+        <span class="log-header-title">Actividad</span>
+        <div class="log-chevron open" id="log-chevron">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <polyline points="18 15 12 9 6 15"/>
+          </svg>
+        </div>
+      </div>
+      <div class="log-body" id="log-body"></div>
+    </div>
+  </div>
+</main>
+
+<section class="about">
+  <div>
+    <h2>Cómo funciona</h2>
+    <p>Cada imagen pasa por tres fases. Esta demo ejecuta los mismos modelos que el sistema completo, exportados a ONNX y ejecutados en tu navegador con ONNX Runtime Web (WebAssembly).</p>
+    <div class="cards">
+      <div class="card">
+        <span class="card-num">1 · Detección</span>
+        <h3>YOLOv8n-face</h3>
+        <p>Localiza todas las caras de la imagen. Cada cara se recorta con un margen del 10% y se procesa por separado.</p>
+      </div>
+      <div class="card">
+        <span class="card-num">2 · Clasificación</span>
+        <h3>EfficientNetV2-S</h3>
+        <p>Modelo propio entrenado con transfer learning sobre el dataset Facial Age. Clasifica cada cara como menor o adulto; para reducir falsos positivos solo se marca como menor por encima de una probabilidad de 0,9.</p>
+      </div>
+      <div class="card">
+        <span class="card-num">3 · Protección</span>
+        <h3>Pixelado</h3>
+        <p>Las caras de menores se pixelan en bloques y se desenfocan. Los adultos se dejan intactos.</p>
+      </div>
+    </div>
+  </div>
+
+  <div>
+    <h2>El sistema completo: arquitectura event-driven</h2>
+    <p>En el repositorio, el mismo proceso corre como un sistema distribuido de 11 contenedores. Los servicios no se llaman entre sí: se coordinan publicando eventos en Kafka, guardan las imágenes en MinIO y registran el estado y los tiempos de cada fase en PostgreSQL.</p>
+    <div class="flow">
+      <span class="node">API Gateway</span><span class="arrow">→</span>
+      <span class="node orc">Orchestrator 1</span><span class="arrow">→</span>
+      <span class="node svc">Face Detection</span><span class="arrow">→</span>
+      <span class="node orc">Orchestrator 2</span><span class="arrow">→</span>
+      <span class="node svc">Age Detection</span><span class="arrow">→</span>
+      <span class="node orc">Orchestrator 3</span><span class="arrow">→</span>
+      <span class="node svc">Pixelation</span><span class="arrow">→</span>
+      <span class="node orc">Orchestrator 4</span>
+    </div>
+    <div class="stack">
+      <span>Python</span><span>FastAPI</span><span>Apache Kafka (KRaft)</span><span>PostgreSQL</span><span>MinIO</span>
+      <span>Docker Compose</span><span>YOLOv8</span><span>TensorFlow / Keras</span><span>OpenCV</span><span>ONNX Runtime Web</span>
+    </div>
+  </div>
+
+  <div class="limits">
+    <strong>Limitaciones conocidas.</strong> Estimar la edad a partir de una cara es difícil: el modelo acierta con niños y adultos claros, pero puede equivocarse con adolescentes y adultos jóvenes, cerca de los 18 años. Es un proyecto académico, no un sistema de producción.
+  </div>
+</section>
+
+<footer>
+  Darío López Garrido · Marcos García Ferrer —
+  <a href="https://github.com/dariolopez05/face-privacy-pipeline" target="_blank" rel="noopener">github.com/dariolopez05/face-privacy-pipeline</a>
+</footer>
+
+<script type="module" src="app.js"></script>
+</body>
+</html>

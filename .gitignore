@@ -42,3 +42,8 @@ skills-lock.json
 
 # Enunciado universitario
 assets/enunciado.md
+# Modelo de edad fp32 (82 MB): solo se usa para generar la versión comprimida
+web/models/age_classifier.onnx
+
+# Vercel
+.vercel
