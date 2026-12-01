@@ -1,0 +1,10 @@
+# Proxy inverso con HTTPS automático (Let's Encrypt) delante del API Gateway.
+{$API_DOMAIN} {
+	encode gzip
+
+	request_body {
+		max_size 12MB
+	}
+
+	reverse_proxy api-gateway:8000
+}

@@ -10,6 +10,8 @@ WORKDIR /app
 
 COPY requirements.txt .
 
+# PyTorch solo CPU: evita descargar ~2 GB de librerías CUDA que no se usan
+RUN pip install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu
 RUN pip install --no-cache-dir -r requirements.txt
 
 # El modelo debe estar en face-detection/yolov8n-face.pt antes del build

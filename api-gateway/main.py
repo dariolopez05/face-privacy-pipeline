@@ -8,11 +8,14 @@ from datetime import datetime, timezone, timedelta
 from io import BytesIO
 
 import pathlib
+import threading
+from collections import defaultdict, deque
+
 import psycopg2
-from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi import FastAPI, UploadFile, File, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from kafka import KafkaProducer
 from minio import Minio
 
@@ -35,6 +38,13 @@ MINIO_BUCKET_PROCESSED = os.environ.get('MINIO_BUCKET_PROCESSED', 'processed-ima
 MINIO_BUCKET_FACES     = os.environ.get('MINIO_BUCKET_FACES',     'face-crops')
 MINIO_SECURE           = os.environ.get('MINIO_SECURE', 'false').lower() == 'true'
 PRESIGNED_EXPIRY       = int(os.environ.get('MINIO_PRESIGNED_URL_EXPIRY', '3600'))
+
+# ── Ajustes para despliegue público ──────────────────────────
+ALLOWED_ORIGINS    = [o.strip() for o in os.environ.get('ALLOWED_ORIGINS', '*').split(',') if o.strip()]
+MAX_UPLOAD_BYTES   = int(float(os.environ.get('MAX_UPLOAD_MB', '10')) * 1024 * 1024)
+RATE_LIMIT_PER_MIN = int(os.environ.get('RATE_LIMIT_PER_MIN', '0'))    # 0 = sin límite
+RETENTION_MINUTES  = int(os.environ.get('RETENTION_MINUTES', '0'))     # 0 = no borrar imágenes
+ENABLE_LIST        = os.environ.get('ENABLE_LIST', 'true').lower() == 'true'
 
 kafka_producer: KafkaProducer | None = None
 minio_client:        Minio | None = None  # operaciones internas
@@ -73,9 +83,12 @@ async def lifespan(app: FastAPI):
     minio_client         = Minio(MINIO_ENDPOINT, access_key=MINIO_ACCESS,
                                  secret_key=MINIO_SECRET, secure=MINIO_SECURE)
     minio_public_client  = Minio(MINIO_PUBLIC_ENDPOINT, access_key=MINIO_ACCESS,
-                                 secret_key=MINIO_SECRET, secure=MINIO_SECURE)
+                                 secret_key=MINIO_SECRET, secure=MINIO_SECURE, region="us-east-1")  # región fija: evita una petición de red al firmar
     ensure_minio_buckets(minio_client)
-    logger.info(f'API Gateway listo (presigned URLs → {MINIO_PUBLIC_ENDPOINT})')
+    if RETENTION_MINUTES > 0:
+        threading.Thread(target=_retention_loop, daemon=True).start()
+        logger.info(f'Borrado automático de imágenes tras {RETENTION_MINUTES} min')
+    logger.info('API Gateway listo')
     yield
     kafka_producer.close()
 
@@ -84,7 +97,7 @@ app = FastAPI(title='API Gateway — Pixelado de Menores', lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -101,6 +114,81 @@ def _make_presigned(bucket: str, path: str) -> str:
         )
     except Exception:
         return f'http://{MINIO_PUBLIC_ENDPOINT}/{bucket}/{path}'
+
+
+def _object_path(url: str | None, bucket: str) -> str | None:
+    """Extrae la ruta del objeto a partir de una URL de MinIO guardada en BD."""
+    marker = f'/{bucket}/'
+    if url and marker in url:
+        return url.split(marker, 1)[1].split('?')[0]
+    return None
+
+
+def _public_url(request: Request, path: str) -> str:
+    return str(request.base_url).rstrip('/') + path
+
+
+def _retention_loop():
+    """Borra de MinIO las imágenes con más de RETENTION_MINUTES de antigüedad."""
+    while True:
+        limite = datetime.now(timezone.utc) - timedelta(minutes=RETENTION_MINUTES)
+        for bucket in [MINIO_BUCKET_RAW, MINIO_BUCKET_PROCESSED, MINIO_BUCKET_FACES]:
+            try:
+                viejos = [o.object_name for o in minio_client.list_objects(bucket, recursive=True)
+                          if o.last_modified and o.last_modified < limite]
+                for name in viejos:
+                    minio_client.remove_object(bucket, name)
+                if viejos:
+                    logger.info(f'Retención: {len(viejos)} objeto(s) borrados de {bucket}')
+            except Exception as exc:
+                logger.warning(f'Retención: error limpiando {bucket}: {exc}')
+        time.sleep(300)
+
+
+_rate_hits: dict[str, deque] = defaultdict(deque)
+_rate_lock = threading.Lock()
+
+
+def _check_rate_limit(ip: str):
+    if RATE_LIMIT_PER_MIN <= 0:
+        return
+    now = time.monotonic()
+    with _rate_lock:
+        hits = _rate_hits[ip]
+        while hits and now - hits[0] > 60:
+            hits.popleft()
+        if len(hits) >= RATE_LIMIT_PER_MIN:
+            raise HTTPException(status_code=429, detail='Demasiadas imágenes seguidas, espera un minuto')
+        hits.append(now)
+
+
+def _detect_image_ext(data: bytes) -> str | None:
+    """Identifica el formato por su firma real, sin fiarse del nombre del fichero."""
+    if data[:3] == b'\xff\xd8\xff':
+        return 'jpg'
+    if data[:8] == b'\x89PNG\r\n\x1a\n':
+        return 'png'
+    if data[:4] == b'RIFF' and data[8:12] == b'WEBP':
+        return 'webp'
+    return None
+
+
+_MEDIA_TYPES = {'jpg': 'image/jpeg', 'jpeg': 'image/jpeg', 'png': 'image/png', 'webp': 'image/webp'}
+
+
+def _stream_object(bucket: str, path: str) -> Response:
+    """Sirve una imagen de MinIO a través de la API (MinIO no se expone a Internet)."""
+    try:
+        resp = minio_client.get_object(bucket, path)
+        try:
+            data = resp.read()
+        finally:
+            resp.close()
+            resp.release_conn()
+    except Exception:
+        raise HTTPException(status_code=404, detail='Imagen no disponible (puede haber caducado)')
+    media_type = _MEDIA_TYPES.get(path.rsplit('.', 1)[-1].lower(), 'application/octet-stream')
+    return Response(content=data, media_type=media_type, headers={'Cache-Control': 'private, max-age=600'})
 
 
 def insertar_solicitud(guid: str, url_original: str) -> int:
@@ -175,7 +263,7 @@ _SELECT_SOLICITUD = """
 """
 
 
-def consultar_solicitud(guid: str) -> dict | None:
+def consultar_solicitud(guid: str, request: Request) -> dict | None:
     conn = get_db()
     try:
         with conn.cursor() as cur:
@@ -201,26 +289,10 @@ def consultar_solicitud(guid: str) -> dict | None:
     finally:
         conn3.close()
 
+    # Las imágenes se sirven a través de la API, no con URLs firmadas de MinIO
+    result['url_imagen_original'] = _public_url(request, f'/images/{guid}/original')
     if result['estado'] == 'COMPLETED' and result['url_resultado']:
-        # Detectar bucket y path de la URL almacenada para regenerar la presigned URL
-        stored = result['url_resultado']
-        for bucket in [MINIO_BUCKET_PROCESSED, MINIO_BUCKET_RAW]:
-            marker = f'/{bucket}/'
-            if marker in stored:
-                path = stored.split(marker, 1)[1].split('?')[0]
-                nueva_url = _make_presigned(bucket, path)
-                conn2 = get_db()
-                try:
-                    with conn2.cursor() as cur:
-                        cur.execute(
-                            'UPDATE Solicitud SET Id_Fichero = %s WHERE Id_Solicitud = %s',
-                            (nueva_url, result['id_solicitud']),
-                        )
-                    conn2.commit()
-                finally:
-                    conn2.close()
-                result['url_resultado'] = nueva_url
-                break
+        result['url_resultado'] = _public_url(request, f'/images/{guid}/resultado')
 
     return result
 
@@ -252,7 +324,7 @@ def listar_solicitudes(limit: int, offset: int, estado: str | None) -> dict:
             'solicitudes': [_row_to_dict(r) for r in rows]}
 
 
-def consultar_cara(guid: str, num_cara: int) -> dict | None:
+def consultar_cara(guid: str, num_cara: int, request: Request) -> dict | None:
     conn = get_db()
     try:
         with conn.cursor() as cur:
@@ -274,12 +346,9 @@ def consultar_cara(guid: str, num_cara: int) -> dict | None:
 
     id_imagen, n_cara, url_imagen, x, y, w, h, edad, es_menor, escore, estado = row
 
-    # Regenerar URL presignada del recorte
+    # El recorte se sirve a través de la API
     if url_imagen:
-        marker = f'/{MINIO_BUCKET_FACES}/'
-        if marker in url_imagen:
-            path = url_imagen.split(marker, 1)[1].split('?')[0]
-            url_imagen = _make_presigned(MINIO_BUCKET_FACES, path)
+        url_imagen = _public_url(request, f'/images/{guid}/cara/{n_cara}/imagen')
 
     return {
         'id_imagen':  id_imagen,
@@ -301,20 +370,27 @@ def health():
 
 
 @app.post('/images', status_code=202)
-def upload_image(file: UploadFile = File(...)):
-    guid       = str(uuid.uuid4())
-    ext        = file.filename.rsplit('.', 1)[-1].lower() if '.' in file.filename else 'jpg'
-    minio_path = f'{guid}.{ext}'
+def upload_image(request: Request, file: UploadFile = File(...)):
+    _check_rate_limit(request.client.host if request.client else 'unknown')
 
-    content = file.file.read()
+    content = file.file.read(MAX_UPLOAD_BYTES + 1)
     if not content:
         raise HTTPException(status_code=400, detail='Fichero vacío')
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail=f'La imagen supera {MAX_UPLOAD_BYTES // (1024 * 1024)} MB')
+
+    ext = _detect_image_ext(content)
+    if ext is None:
+        raise HTTPException(status_code=415, detail='Formato no soportado: usa JPG, PNG o WEBP')
+
+    guid       = str(uuid.uuid4())
+    minio_path = f'{guid}.{ext}'
 
     try:
         minio_client.put_object(
             MINIO_BUCKET_RAW, minio_path,
             BytesIO(content), len(content),
-            content_type=file.content_type or 'image/jpeg',
+            content_type=_MEDIA_TYPES[ext],
         )
         logger.info(f'[{guid}] Imagen subida a MinIO → {minio_path}')
     except Exception as exc:
@@ -347,23 +423,70 @@ def upload_image(file: UploadFile = File(...)):
 
 @app.get('/images')
 def listar_imagenes(limit: int = 20, offset: int = 0, estado: str | None = None):
-    return listar_solicitudes(limit, offset, estado)
+    if not ENABLE_LIST:
+        raise HTTPException(status_code=404, detail='Listado deshabilitado')
+    return listar_solicitudes(min(limit, 100), offset, estado)
 
 
 @app.get('/images/{guid}')
-def get_resultado(guid: str):
-    result = consultar_solicitud(guid)
+def get_resultado(guid: str, request: Request):
+    result = consultar_solicitud(guid, request)
     if result is None:
         raise HTTPException(status_code=404, detail='Solicitud no encontrada')
     return result
 
 
+def _solicitud_raw_path(guid: str) -> str:
+    conn = get_db()
+    try:
+        with conn.cursor() as cur:
+            cur.execute('SELECT URL_Imagen_Original FROM Solicitud WHERE GUID_Solicitud = %s', (guid,))
+            row = cur.fetchone()
+    finally:
+        conn.close()
+    path = _object_path(row[0], MINIO_BUCKET_RAW) if row else None
+    if not path:
+        raise HTTPException(status_code=404, detail='Solicitud no encontrada')
+    return path
+
+
+@app.get('/images/{guid}/original')
+def get_imagen_original(guid: str):
+    return _stream_object(MINIO_BUCKET_RAW, _solicitud_raw_path(guid))
+
+
+@app.get('/images/{guid}/resultado')
+def get_imagen_resultado(guid: str):
+    # La imagen procesada se guarda con la misma ruta que la original
+    return _stream_object(MINIO_BUCKET_PROCESSED, _solicitud_raw_path(guid))
+
+
 @app.get('/images/{guid}/cara/{num_cara}')
-def get_cara(guid: str, num_cara: int):
-    result = consultar_cara(guid, num_cara)
+def get_cara(guid: str, num_cara: int, request: Request):
+    result = consultar_cara(guid, num_cara, request)
     if result is None:
         raise HTTPException(status_code=404, detail='Cara no encontrada')
     return result
+
+
+@app.get('/images/{guid}/cara/{num_cara}/imagen')
+def get_cara_imagen(guid: str, num_cara: int):
+    conn = get_db()
+    try:
+        with conn.cursor() as cur:
+            cur.execute(
+                """SELECT i.URL_Imagen FROM Imagenes i
+                   JOIN Solicitud s ON s.Id_Solicitud = i.Id_Solicitud
+                   WHERE s.GUID_Solicitud = %s AND i.Num_Cara = %s""",
+                (guid, num_cara),
+            )
+            row = cur.fetchone()
+    finally:
+        conn.close()
+    path = _object_path(row[0], MINIO_BUCKET_FACES) if row else None
+    if not path:
+        raise HTTPException(status_code=404, detail='Cara no encontrada')
+    return _stream_object(MINIO_BUCKET_FACES, path)
 
 
 # ── Frontend UI ───────────────────────────────────────────────────────────────
@@ -373,3 +496,5 @@ if _FRONTEND.exists():
     def ui_root():
         return FileResponse(str(_FRONTEND / 'index.html'))
     app.mount('/ui', StaticFiles(directory=str(_FRONTEND), html=True), name='ui')
+    # Montado al final: config.js, ejemplos/… (las rutas de la API tienen prioridad)
+    app.mount('/', StaticFiles(directory=str(_FRONTEND)), name='frontend')

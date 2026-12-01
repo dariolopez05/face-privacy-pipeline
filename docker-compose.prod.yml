@@ -1,0 +1,89 @@
+# ─────────────────────────────────────────────────────────────
+# Override de PRODUCCIÓN (VPS público)
+#
+#   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+#
+# Cambios respecto al compose de desarrollo:
+#   - Solo Caddy (80/443) queda expuesto a Internet; Kafka, Postgres, MinIO
+#     y la API dejan de publicar puertos.
+#   - Sin bind mounts de código ni --reload: se ejecuta lo copiado en la imagen.
+#   - HTTPS automático (Let's Encrypt) con Caddy en ${API_DOMAIN}.
+#   - Límites de la demo pública: CORS, rate limit, tamaño, borrado de imágenes.
+# Requiere Docker Compose >= 2.24.4 (etiquetas !reset / !override).
+# ─────────────────────────────────────────────────────────────
+
+networks:
+  web:
+    driver: bridge
+
+volumes:
+  caddy-data:
+  caddy-config:
+
+services:
+
+  kafka:
+    ports: !reset []
+    environment:
+      KAFKA_HEAP_OPTS: "-Xmx512m -Xms256m"
+
+  postgres:
+    ports: !reset []
+
+  minio:
+    ports: !reset []
+
+  api-gateway:
+    ports: !reset []
+    volumes: !reset []
+    command: ["uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000",
+              "--proxy-headers", "--forwarded-allow-ips", "*"]
+    environment:
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:?Define ALLOWED_ORIGINS en .env (URL de Vercel)}
+      RATE_LIMIT_PER_MIN: ${RATE_LIMIT_PER_MIN:-6}
+      RETENTION_MINUTES: ${RETENTION_MINUTES:-60}
+      MAX_UPLOAD_MB: "10"
+      ENABLE_LIST: "false"
+    networks:
+      - web
+
+  orchestrator-1:
+    volumes: !reset []
+
+  orchestrator-2:
+    volumes: !reset []
+
+  orchestrator-3:
+    volumes: !reset []
+
+  orchestrator-4:
+    volumes: !reset []
+
+  face-detection:
+    volumes: !reset []
+
+  age-detection:
+    # El modelo (no versionado en git) se monta desde el host en solo lectura
+    volumes: !override
+      - ./age-detection/model:/app/model:ro
+
+  pixelation:
+    volumes: !reset []
+
+  caddy:
+    image: caddy:2.8-alpine
+    container_name: caddy
+    restart: unless-stopped
+    depends_on:
+      - api-gateway
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      API_DOMAIN: ${API_DOMAIN:?Define API_DOMAIN en .env}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - web

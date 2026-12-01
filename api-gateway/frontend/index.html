@@ -390,7 +390,40 @@
     .log-time { font-size: 10px; color: var(--text-dim); flex-shrink: 0; }
 
     .hidden { display: none !important; }
+
+    /* ─── DEMO: ejemplos, aviso y enlace al repo ─── */
+    .examples { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+    .examples-title { font-size: 11px; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.5px; font-weight: 600; }
+    .examples-row { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
+    .example-btn {
+      padding: 0; border: 1px solid var(--border); border-radius: var(--r-sm);
+      overflow: hidden; cursor: pointer; background: var(--surface2);
+      height: 64px; transition: all 0.2s;
+    }
+    .example-btn img { height: 100%; display: block; }
+    .example-btn:hover { border-color: var(--accent); transform: translateY(-1px); box-shadow: 0 4px 14px var(--accent-glow); }
+    .privacy-note { font-size: 11px; color: var(--text-muted); max-width: 440px; line-height: 1.6; }
+    .repo-link {
+      display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0;
+      font-size: 11px; font-weight: 600; color: var(--text-muted); text-decoration: none;
+      padding: 4px 10px; border: 1px solid var(--border); border-radius: 20px; transition: all 0.2s;
+    }
+    .repo-link:hover { color: var(--text); border-color: var(--border-hi); }
+    .repo-link svg { width: 13px; height: 13px; }
+
+    /* ─── Responsive ─── */
+    @media (max-width: 860px) {
+      html, body { height: auto; }
+      header { height: auto; flex-wrap: wrap; padding: 10px 16px; gap: 10px; }
+      .pipeline { order: 3; flex-basis: 100%; overflow-x: auto; justify-content: flex-start; }
+      .step-line { width: 12px; }
+      main { grid-template-columns: 1fr; padding: 8px; }
+      .panel { min-height: 420px; }
+      .upload-zone { padding: 28px 16px; }
+    }
   </style>
+  <!-- config.js define window.API_BASE (URL de la API). En Vercel se genera en el build. -->
+  <script src="config.js"></script>
 </head>
 <body>
 
@@ -421,6 +454,11 @@
     <div class="badge-dot"></div>
     <span id="status-text">En espera</span>
   </div>
+
+  <a class="repo-link" href="https://github.com/dariolopez05/face-privacy-pipeline" target="_blank" rel="noopener">
+    <svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 .5a12 12 0 0 0-3.8 23.4c.6.1.8-.3.8-.6v-2.1c-3.3.7-4-1.6-4-1.6-.6-1.4-1.4-1.8-1.4-1.8-1.1-.7.1-.7.1-.7 1.2.1 1.8 1.2 1.8 1.2 1.1 1.8 2.8 1.3 3.5 1 .1-.8.4-1.3.8-1.6-2.7-.3-5.5-1.3-5.5-5.9 0-1.3.5-2.4 1.2-3.2-.1-.3-.5-1.5.1-3.2 0 0 1-.3 3.3 1.2a11.5 11.5 0 0 1 6 0c2.3-1.5 3.3-1.2 3.3-1.2.7 1.7.2 2.9.1 3.2.8.8 1.2 1.9 1.2 3.2 0 4.6-2.8 5.6-5.5 5.9.4.4.8 1.1.8 2.2v3.3c0 .3.2.7.8.6A12 12 0 0 0 12 .5z"/></svg>
+    Código
+  </a>
 </header>
 
 <!-- MAIN -->
@@ -454,7 +492,22 @@
         </svg>
         Seleccionar archivo
       </button>
-      <input type="file" id="file-input" accept="image/*" />
+      <input type="file" id="file-input" accept="image/jpeg,image/png,image/webp" />
+
+      <div class="examples" onclick="event.stopPropagation()">
+        <span class="examples-title">o prueba con un ejemplo</span>
+        <div class="examples-row">
+          <button class="example-btn" onclick="useExample('familia.jpg')" title="Familia"><img src="ejemplos/thumb-familia.jpg" alt="Familia con niños" /></button>
+          <button class="example-btn" onclick="useExample('amigos.jpg')" title="Amigos"><img src="ejemplos/thumb-amigos.jpg" alt="Grupo de amigos con una niña" /></button>
+          <button class="example-btn" onclick="useExample('madre-hijo.jpg')" title="Madre e hijo"><img src="ejemplos/thumb-madre-hijo.jpg" alt="Madre e hijo" /></button>
+          <button class="example-btn" onclick="useExample('grupo.jpg')" title="Grupo de adultos"><img src="ejemplos/thumb-grupo.jpg" alt="Grupo de adultos" /></button>
+        </div>
+      </div>
+
+      <p class="privacy-note" onclick="event.stopPropagation()">
+        Demo pública: las imágenes se borran automáticamente al cabo de una hora.
+        No subas fotos de personas sin su consentimiento.
+      </p>
     </div>
 
     <!-- Original image + bboxes -->
@@ -572,9 +625,10 @@
 </main>
 
 <script>
-  const API = '';
+  const API = (window.API_BASE || '').replace(/\/$/, '');
+  const PIPELINE_TIMEOUT_MS = 120000;
 
-  let guid = null, pollTimer = null, lastStatus = null;
+  let guid = null, pollTimer = null, lastStatus = null, pollStart = 0;
   let faces = {}, totalFaces = null, resultUrl = null;
   const STATE_ORDER = ['PENDING','FACE_DETECTION','AGE_DETECTION','PIXELATION','COMPLETED'];
 
@@ -779,7 +833,21 @@
   }
 
   // ── Poll ──
+  function failPipeline(title, detail) {
+    clearInterval(pollTimer);
+    log('error', title, detail);
+    const badge = document.getElementById('status-badge');
+    badge.className = 'status-badge error';
+    document.getElementById('status-text').textContent = 'Error';
+    document.getElementById('proc-msg').textContent = title;
+    document.getElementById('proc-spinner').style.display = 'none';
+  }
+
   async function poll() {
+    if (Date.now() - pollStart > PIPELINE_TIMEOUT_MS) {
+      failPipeline('El procesamiento está tardando demasiado', 'Prueba de nuevo en unos minutos');
+      return;
+    }
     try {
       const r = await fetch(`${API}/images/${guid}`);
       if (!r.ok) return;
@@ -840,8 +908,9 @@
       const r = await fetch(resultUrl);
       const blob = await r.blob();
       const url = URL.createObjectURL(blob);
+      const ext = (blob.type.split('/')[1] || 'jpg').replace('jpeg', 'jpg');
       const a = document.createElement('a');
-      a.href = url; a.download = 'imagen-protegida.jpg';
+      a.href = url; a.download = `imagen-protegida.${ext}`;
       a.click(); URL.revokeObjectURL(url);
     } catch(e) {
       window.open(resultUrl, '_blank');
@@ -855,6 +924,8 @@
     }
     guid=null; lastStatus=null; faces={}; totalFaces=null; resultUrl=null;
     clearInterval(pollTimer);
+    document.getElementById('proc-spinner').style.display = '';
+    document.getElementById('proc-msg').textContent = 'Analizando imagen...';
     document.getElementById('result-frame').classList.remove('visible');
     document.getElementById('image-viewport').style.display='';
     document.getElementById('image-viewport').classList.remove('visible');
@@ -872,15 +943,31 @@
     fd.append('file', file);
     try {
       const r = await fetch(`${API}/images`, {method:'POST', body:fd});
-      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      if (!r.ok) {
+        let detail = `HTTP ${r.status}`;
+        try { detail = (await r.json()).detail || detail; } catch(_){}
+        throw new Error(detail);
+      }
       const data = await r.json();
       guid = data.guid_solicitud;
       log('info', 'Solicitud creada', `ID ${guid.slice(0,8)}…`);
       updatePipeline('PENDING');
+      pollStart = Date.now();
       pollTimer = setInterval(poll, 1800);
       poll();
     } catch(e) {
-      log('error', 'Error al subir la imagen', e.message);
+      const msg = e instanceof TypeError ? 'El servidor no responde, inténtalo más tarde' : e.message;
+      failPipeline('Error al subir la imagen', msg);
+    }
+  }
+
+  async function useExample(name) {
+    try {
+      const r = await fetch(`ejemplos/${name}`);
+      const blob = await r.blob();
+      uploadFile(new File([blob], name, {type: blob.type || 'image/jpeg'}));
+    } catch(e) {
+      log('error', 'No se pudo cargar el ejemplo', e.message);
     }
   }
 

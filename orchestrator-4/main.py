@@ -59,7 +59,7 @@ def main():
     logger.info('Iniciando Orquestador 4...')
     producer, consumer = build_kafka('o4-group')
     minio_client        = Minio(MINIO_ENDPOINT,        access_key=MINIO_ACCESS, secret_key=MINIO_SECRET, secure=MINIO_SECURE)
-    minio_public_client = Minio(MINIO_PUBLIC_ENDPOINT, access_key=MINIO_ACCESS, secret_key=MINIO_SECRET, secure=MINIO_SECURE)
+    minio_public_client = Minio(MINIO_PUBLIC_ENDPOINT, access_key=MINIO_ACCESS, secret_key=MINIO_SECRET, secure=MINIO_SECURE, region="us-east-1")  # región fija: evita una petición de red al firmar
 
     for message in consumer:
         msg  = message.value

@@ -69,9 +69,12 @@ services:
 
   # ── 3. MINIO ──────────────────────────────────────────────
   minio:
-    image: minio/minio:latest
+    # Las imágenes oficiales minio/minio ya no se publican; Chainguard mantiene
+    # una build pública del mismo binario (amd64 y arm64).
+    image: chainguard/minio:latest
     container_name: minio
     restart: unless-stopped
+    user: "0:0"
     ports:
       - "9000:9000"
       - "9001:9001"
@@ -84,7 +87,7 @@ services:
     networks:
       - storage-net
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      test: ["CMD", "mc", "ready", "local"]
       interval: 10s
       timeout: 5s
       retries: 5

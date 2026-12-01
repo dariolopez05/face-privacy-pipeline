@@ -137,8 +137,8 @@ A nivel práctico, las imágenes no viajan dentro de los mensajes de Kafka. Los 
 ### 1. Clonar el repositorio
 
 ```bash
-git clone https://github.com/dariolopez05/pixelar-menores.git
-cd pixelar-menores
+git clone https://github.com/dariolopez05/face-privacy-pipeline.git
+cd face-privacy-pipeline
 ```
 
 ### 2. Comprobar variables de entorno
@@ -175,7 +175,7 @@ En Linux/macOS se puede hacer manualmente creando la carpeta y descargando el ar
 ```bash
 mkdir -p age-detection/model
 curl -L -o age-detection/model/resnet18_age_detection.pt \
-  https://github.com/dariolopez05/pixelar-menores/releases/download/v1.0-model/resnet18_age_detection.pt
+  https://github.com/dariolopez05/face-privacy-pipeline/releases/download/v1.0-model/resnet18_age_detection.pt
 ```
 
 > Nota: si el modelo no está disponible en Releases, será necesario entrenarlo o colocar manualmente el archivo esperado en `age-detection/model/` antes de levantar el contenedor.
@@ -237,6 +237,45 @@ contraseña: minioadmin
 ```
 
 > En algunos entornos Linux, `host.docker.internal` puede no resolver igual que en Docker Desktop. Si las URLs firmadas de MinIO no abren en el navegador, revisar `MINIO_PUBLIC_ENDPOINT` en `docker-compose.yml` y ajustarlo a `localhost:9000` o a la IP correspondiente.
+
+---
+
+## Despliegue público (Vercel + VPS)
+
+La demo pública separa el frontend del backend:
+
+```text
+Navegador ──► Vercel (frontend estático) ──HTTPS──► VPS: Caddy ──► API Gateway ──► Kafka / Postgres / MinIO / servicios
+```
+
+- **Frontend:** `api-gateway/frontend/` se publica en Vercel. En el build, `build-config.mjs` genera `config.js` con la URL de la API (variable `API_BASE`).
+- **Backend:** el `docker-compose.yml` completo corre en un VPS (recomendado ≥ 4 GB de RAM) con el override `docker-compose.prod.yml`. Solo Caddy (puertos 80/443, HTTPS automático) queda expuesto; las imágenes se sirven a través de la API, no desde MinIO.
+- **Límites de la demo:** CORS restringido al dominio de Vercel, 6 subidas/min por IP, 10 MB por imagen, borrado automático de imágenes a los 60 min y listado de solicitudes deshabilitado.
+
+### 1. Backend en el VPS
+
+```bash
+git clone https://github.com/dariolopez05/face-privacy-pipeline.git
+cd face-privacy-pipeline
+# El modelo no está en git: cópialo desde tu equipo
+#   scp age-detection/model/age_classifier.keras usuario@IP:~/face-privacy-pipeline/age-detection/model/
+bash deploy/setup.sh https://<tu-proyecto>.vercel.app
+```
+
+El script instala Docker si falta, crea swap si hay poca RAM, abre 80/443, genera `.env` con contraseñas aleatorias y un dominio gratuito `api-<ip>.sslip.io`, y levanta todo. Al terminar muestra la URL pública de la API.
+
+### 2. Frontend en Vercel
+
+```bash
+cd api-gateway/frontend
+vercel link                     # crea/enlaza el proyecto
+vercel env add API_BASE production   # https://api-<ip>.sslip.io
+vercel --prod
+```
+
+O desde el panel de Vercel: importar el repo con **Root Directory** `api-gateway/frontend` y la variable de entorno `API_BASE`.
+
+Si cambia la URL de Vercel, se actualiza el CORS con `bash deploy/setup.sh https://<nueva-url>`.
 
 ---
 
@@ -326,7 +365,7 @@ curl http://localhost:8000/health
 ## Estructura del proyecto
 
 ```text
-pixelar-menores/
+face-privacy-pipeline/
 ├── age-detection/              # Servicio que clasifica cada cara como menor/adulto
 │   ├── Dockerfile
 │   ├── main.py
@@ -887,5 +926,5 @@ No es un sistema perfecto ni pretende esconder sus limitaciones. La detección d
 Repositorio:
 
 ```text
-https://github.com/dariolopez05/pixelar-menores
+https://github.com/dariolopez05/face-privacy-pipeline
 ```
